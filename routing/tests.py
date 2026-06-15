@@ -69,3 +69,19 @@ class FuelOptimizerTests(TestCase):
         self.assertEqual(len(result["fuel_stops"]), 2)
         self.assertEqual(result["fuel_stops"][0]["gallons"], 50)
         self.assertEqual(result["fuel_stops"][1]["gallons"], 15)
+
+    def test_optimizer_uses_fixed_station_query_count(self):
+        for index in range(10):
+            FuelStation.objects.create(
+                truckstop_id=100 + index,
+                name=f"Route Fuel {index}",
+                address="1 Market Street",
+                city="Philadelphia",
+                state="PA",
+                fuel_price=3.00 + index,
+            )
+
+        with self.assertNumQueries(1):
+            result = optimize_fuel_stops(route_fixture(), 1800)
+
+        self.assertEqual(len(result["fuel_stops"]), 4)

@@ -3,7 +3,6 @@ from django.conf import settings
 
 
 def get_route(start_coords, end_coords):
-
     url = (
         "https://api.openrouteservice.org/"
         "v2/directions/driving-car/geojson"

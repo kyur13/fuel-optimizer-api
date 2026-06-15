@@ -1,8 +1,6 @@
 import math
 from dataclasses import dataclass
 
-from django.db.models import Q
-
 from routing.models import FuelStation
 
 
@@ -77,6 +75,8 @@ def optimize_fuel_stops(route, total_miles):
     route_states = _states_for_route(route_points)
     stop_count = max(1, math.ceil(total_miles / MAX_RANGE_MILES))
     segment_miles = _segment_lengths(total_miles, stop_count)
+    route_candidates = _candidate_station_rows(route_states)
+    fallback_candidates = []
     selected_stops = []
     used_station_ids = set()
 
@@ -84,33 +84,34 @@ def optimize_fuel_stops(route, total_miles):
         target_mile = min(index * MAX_RANGE_MILES, total_miles)
         marker = _point_at_mile(route_points, target_mile)
         segment_states = _states_near_marker(marker) or route_states
-        candidates = _candidate_stations(segment_states, marker)
-
-        station = (
-            candidates
-            .exclude(id__in=used_station_ids)
-            .order_by("fuel_price")
-            .first()
+        station = _best_station_for_marker(
+            route_candidates,
+            segment_states,
+            marker,
+            used_station_ids,
         )
 
         if station is None:
-            station = (
-                FuelStation.objects
-                .exclude(id__in=used_station_ids)
-                .order_by("fuel_price")
-                .first()
+            if not fallback_candidates:
+                fallback_candidates = _candidate_station_rows()
+
+            station = _best_station_for_marker(
+                fallback_candidates,
+                set(),
+                marker,
+                used_station_ids,
             )
 
         if station is None:
             continue
 
-        used_station_ids.add(station.id)
+        used_station_ids.add(station["id"])
         station_latitude, station_longitude, source = _station_marker(
             station,
             marker,
         )
         gallons = segment_distance / MILES_PER_GALLON
-        cost = gallons * station.fuel_price
+        cost = gallons * station["fuel_price"]
 
         selected_stops.append({
             "sequence": index,
@@ -118,13 +119,13 @@ def optimize_fuel_stops(route, total_miles):
             "gallons": round(gallons, 2),
             "estimated_cost": round(cost, 2),
             "station": {
-                "id": station.id,
-                "truckstop_id": station.truckstop_id,
-                "name": station.name.strip(),
-                "address": station.address.strip(),
-                "city": station.city.strip(),
-                "state": station.state.strip(),
-                "fuel_price": station.fuel_price,
+                "id": station["id"],
+                "truckstop_id": station["truckstop_id"],
+                "name": station["name"].strip(),
+                "address": station["address"].strip(),
+                "city": station["city"].strip(),
+                "state": station["state"].strip(),
+                "fuel_price": station["fuel_price"],
                 "latitude": station_latitude,
                 "longitude": station_longitude,
                 "coordinate_source": source,
@@ -142,40 +143,69 @@ def optimize_fuel_stops(route, total_miles):
     }
 
 
-def _candidate_stations(states, marker):
+def _candidate_station_rows(states=None):
     queryset = FuelStation.objects.all()
 
     if states:
         queryset = queryset.filter(state__in=states)
 
-    if marker:
-        latitude = marker.latitude
-        longitude = marker.longitude
-        nearby_with_coordinates = Q(
-            latitude__gte=latitude - CORRIDOR_DEGREES,
-            latitude__lte=latitude + CORRIDOR_DEGREES,
-            longitude__gte=longitude - CORRIDOR_DEGREES,
-            longitude__lte=longitude + CORRIDOR_DEGREES,
+    return list(
+        queryset
+        .order_by("fuel_price")
+        .values(
+            "id",
+            "truckstop_id",
+            "name",
+            "address",
+            "city",
+            "state",
+            "fuel_price",
+            "latitude",
+            "longitude",
         )
-        missing_coordinates = (
-            Q(latitude__isnull=True) |
-            Q(longitude__isnull=True) |
-            Q(latitude=0) |
-            Q(longitude=0)
-        )
-        queryset = queryset.filter(nearby_with_coordinates | missing_coordinates)
+    )
 
-    return queryset
+
+def _best_station_for_marker(stations, states, marker, used_station_ids):
+    for station in stations:
+        if station["id"] in used_station_ids:
+            continue
+
+        if states and station["state"] not in states:
+            continue
+
+        if _station_is_candidate_for_marker(station, marker):
+            return station
+
+    return None
+
+
+def _station_is_candidate_for_marker(station, marker):
+    if not marker:
+        return True
+
+    has_coordinates = (
+        station["latitude"] not in (None, 0) and
+        station["longitude"] not in (None, 0)
+    )
+
+    if not has_coordinates:
+        return True
+
+    return (
+        marker.latitude - CORRIDOR_DEGREES <= station["latitude"] <= marker.latitude + CORRIDOR_DEGREES and
+        marker.longitude - CORRIDOR_DEGREES <= station["longitude"] <= marker.longitude + CORRIDOR_DEGREES
+    )
 
 
 def _station_marker(station, route_marker):
     has_coordinates = (
-        station.latitude not in (None, 0) and
-        station.longitude not in (None, 0)
+        station["latitude"] not in (None, 0) and
+        station["longitude"] not in (None, 0)
     )
 
     if has_coordinates:
-        return station.latitude, station.longitude, "station"
+        return station["latitude"], station["longitude"], "station"
 
     return route_marker.latitude, route_marker.longitude, "route_estimate"
 
